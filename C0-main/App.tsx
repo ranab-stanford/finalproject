@@ -1,26 +1,70 @@
 // IMPORTING things we need!
 // View, Text, Image, and StyleSheet are core building blocks for React Native apps.
-import React from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import React, {useState} from 'react';
+import { Image, StyleSheet, Text, View, Pressable, ScrollView} from 'react-native';
+
 
 // EXPORTING something we build!
 // Remember, UI Components are functions under the hood and they return JSX (UI). This App component returns a "SafeAreaView" with more components nested underneath.
 export default function App() {
   // Feel free to edit anything starting here! --------------------------------------------
-  const welcomeMessage: string = "Welcome to CS 147L!";
+  const welcomeMessage: string = "Hi, I'm Rana.";
+  const [toggled, setToggled] = useState(false);
+  const IMAGES =[
+    require('./assets/rana1.png'),
+    require('./assets/rana2.png'),
+    require('./assets/rana3.png'),
+    require('./assets/rana4.png'),
+    require('./assets/rana5.png'),
+  ];
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>{welcomeMessage}</Text>
-      <Text style={styles.paragraph}>
-        Change code in App.tsx and watch it change on your phone.
-      </Text>
+
+    <ScrollView contentContainerStyle={styles.container}>
       <View style={styles.imageContainer}>
-        <Image style={styles.logo} source={require('./assets/snack-icon.png')} />
-        <Image style={styles.logo} source={require('./assets/snack-icon.png')} />
-        <Image style={styles.logo} source={require('./assets/snack-icon.png')} />
+        <Image style={styles.logo} source={require('./assets/rana.png')} />
+        <Image style={styles.logo} source={require('./assets/rana.png')} />
+        <Image style={styles.logo} source={require('./assets/rana.png')} />
+        <Image style={styles.logo} source={require('./assets/rana.png')} />
       </View>
-    </View>
+      <Text style={styles.title}>{welcomeMessage}</Text>
+      <View style={styles.imageContainer}>
+        <Pressable onPress={() => setToggled(!toggled)}>
+          <Image 
+            style={styles.newimg} 
+            source={
+              toggled
+                ? require('./assets/terminator.jpg') 
+                : require('./assets/ranaa.png')
+            }
+              
+            />
+        </Pressable>
+      </View>
+      <Text style={styles.caption}>***this used to be my slack profile picture at my internship</Text>
+      <Text style={styles.paragraph}>⬆️ tap me ⬆️</Text>
+      <Text style={styles.leftText}>Some fun facts about me:</Text>
+      <Text style={styles.leftTextBullets}>
+        {'\u2022'} I'm a senior studying Computer Science and Product Design (Individually Designed Major){'\n'}
+        {'\u2022'} Some of my hobbies include: playing guitar, skateboarding, djing, dancing (horribly), and eating gummy bears {'\n'}
+        {'\u2022'}When I was 10, I accidentally sawed off part of my fingerpad while building a bunk bed {'\n'}
+      </Text>
+      <View style={styles.gallery}>
+        <ScrollView
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator={false}
+        >
+          {IMAGES.map((src, i) => (
+            <Image key={i} source={src} style={styles.galleryImage} />
+          ))}
+        </ScrollView>
+          
+      </View>
+
+      
+
+    </ScrollView>
   );
 }
 
@@ -35,28 +79,70 @@ const styles = StyleSheet.create({
     flex: 1, // We'll learn about "flex" and other flexbox properties in class!
     flexDirection: 'column', // Try: 'row' or 'column'
     alignItems: 'center', // Try: 'flex-start' or 'center' or 'flex-end' 
-    justifyContent: 'center', // Try: 'flex-start' or 'flex-end' or 'space-between' or 'space-around' or 'space evenly'
-    backgroundColor: '#ecf0f1', // Try different color hex codes!
-    padding: 8, // Try changing this value!
+    justifyContent: 'flex-start', // Try: 'flex-start' or 'flex-end' or 'space-between' or 'space-around' or 'space evenly'
+    backgroundColor: '#000000', // Try different color hex codes!
+    padding: 10, // Try changing this value!
+    paddingBottom: 400, 
   },
   imageContainer: {
     flexDirection: 'row',
   },
   title: {
-    fontSize: 24, // Try changing this value!
+    fontSize: 48, // Try changing this value!
     fontWeight: 'bold', // Try: 'light' or 'normal' or 'bold'
     textAlign: 'center',
+    color: '#ffffff', 
+    marginTop: 12,
   },
   paragraph: {
     // Try changing these values!
-    margin: 24,
+    margin: 12,
     fontSize: 18,
     textAlign: 'center',
+    color: '#ffffff'
   },
   logo: {
     // Try changing these values!
-    height: 64,
-    width: 64,
-    margin: 8,
+    height: 128,
+    width: 128,
+    margin: 12,
+    borderRadius: 100,
   },
+  newimg: {
+    height: 256,
+    width: 256,
+    margin: 12,
+  },
+  caption: {
+    margin: 0,
+    fontSize: 8,
+    textAlign: 'center',
+    color: '#ffffff'
+  }, 
+  leftText: {
+    textAlign: 'left',
+    alignSelf: 'flex-start',
+    marginLeft: 24, 
+    fontSize: 20,
+    color: '#ffffff',
+    fontWeight: 'bold',
+    marginBottom: 8,
+  },
+  leftTextBullets: {
+    textAlign: 'left',
+    alignSelf: 'flex-start',
+    marginLeft: 24, 
+    fontSize: 14,
+    color: '#ffffff',
+  },
+  gallery: { 
+    height: 280 
+  },
+  galleryImage: { 
+    height: 90, 
+    width: 90,
+    resizeMode: 'cover' 
+  },
+
+
 });
