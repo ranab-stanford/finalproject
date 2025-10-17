@@ -1,0 +1,87 @@
+{
+    "monday": {
+      "lunch": [
+        "Grilled Chicken Sandwich",
+        "Caesar Salad",
+        "Tomato Basil Soup"
+      ],
+      "dinner": [
+        "Spaghetti Bolognese",
+        "Garlic Bread",
+        "Chocolate Mousse"
+      ]
+    },
+    "tuesday": {
+      "lunch": [
+        "Turkey Wrap",
+        "Greek Salad",
+        "Chips"
+      ],
+      "dinner": [
+        "Beef Tacos",
+        "Spanish Rice",
+        "Churros"
+      ]
+    },
+    "wednesday": {
+      "lunch": [
+        "Veggie Burger",
+        "Sweet Potato Fries",
+        "Fruit Cup"
+      ],
+      "dinner": [
+        "Chicken Stir-Fry",
+        "Steamed Rice",
+        "Fortune Cookie"
+      ]
+    },
+    "thursday": {
+      "lunch": [
+        "Pasta Alfredo",
+        "Garlic Knots",
+        "Side Salad"
+      ],
+      "dinner": [
+        "BBQ Ribs",
+        "Cornbread",
+        "Coleslaw"
+      ]
+    },
+    "friday": {
+      "lunch": [
+        "Fish Tacos",
+        "Cilantro Lime Slaw",
+        "Churros"
+      ],
+      "dinner": [
+        "Cheese Pizza",
+        "Caesar Salad",
+        "Ice Cream Sundae"
+      ]
+    },
+    "saturday": {
+      "lunch": [
+        "Burrito Bowl",
+        "Chips and Salsa",
+        "Soda"
+      ],
+      "dinner": [
+        "Baked Salmon",
+        "Roasted Potatoes",
+        "Lemon Tart"
+      ]
+    },
+    "sunday": {
+      "lunch": [
+        "Avocado Toast",
+        "Fruit Smoothie",
+        "Muffin"
+      ],
+      "dinner": [
+        "Roast Chicken",
+        "Mashed Potatoes",
+        "Apple Pie"
+      ]
+    }
+  }
+  
