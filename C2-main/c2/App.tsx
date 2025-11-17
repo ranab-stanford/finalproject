@@ -1,83 +1,35 @@
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View, TextInput, Button, Image, ScrollView, TouchableOpacity, Animated, Easing } from 'react-native';
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { StyleSheet, Text, View, Image, Animated, Easing } from 'react-native';
+import { useState, useRef, useEffect } from 'react';
+import { NavigationContainer, DefaultTheme as NavigationDefaultTheme } from '@react-navigation/native';
+import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { Ionicons } from '@expo/vector-icons';
+import { User } from '@supabase/supabase-js';
 import { YOUTUBE_API_KEY } from './config';
 import axios from 'axios';
-import { Ionicons } from '@expo/vector-icons';
-import YoutubePlayer from 'react-native-youtube-iframe';
+import { supabase } from './utils/supabase';
+import { ForYouStackParamList, BottomTabParamList, ThumbnailItem, VideoDetails, Colors } from './types';
+import { DiscoverScreen } from './screens/DiscoverScreen';
+import { MyDJCollectionScreen } from './screens/MyDJCollectionScreen';
+import { FeedScreen } from './screens/FeedScreen';
 
-interface VideoDetails {
-  viewCount: string;
-  likeCount: string;
-  description: string;
-}
-
-interface ThumbnailItem {
-  id: string;
-  url: string;
-  title: string;
-  details?: VideoDetails;
-  isDetailsExpanded?: boolean;
-  isPlaying?: boolean;
-}
-
-// Theme colors for light and dark mode
-const Colors = {
-  light: {
-    primary: '#4285F4',
-    accent: '#FF5722',
-    background: '#FFFFFF',
-    card: '#FFFFFF',
-    surface: '#F5F5F5',
-    text: '#333333',
-    textSecondary: '#666666',
-    textLight: '#999999',
-    border: '#DDDDDD',
-    input: '#FFFFFF',
-    error: '#FF3B30',
-    success: '#34C759',
-    overlay: 'rgba(0, 0, 0, 0.2)',
-    tabInactive: '#F5F5F5',
-    tabInactiveText: '#666666',
-    detailsBackground: '#F5F5F5',
-    detailsBorder: '#E0E0E0',
-    shadow: '#000000',
-  },
-  dark: {
-    primary: '#4285F4',
-    accent: '#FF7043',
-    background: '#121212',
-    card: '#1E1E1E',
-    surface: '#2C2C2C',
-    text: '#FFFFFF',
-    textSecondary: '#CCCCCC',
-    textLight: '#999999',
-    border: '#444444',
-    input: '#2C2C2C',
-    error: '#FF453A',
-    success: '#30D158',
-    overlay: 'rgba(0, 0, 0, 0.5)',
-    tabInactive: '#2C2C2C',
-    tabInactiveText: '#AAAAAA',
-    detailsBackground: '#2C2C2C',
-    detailsBorder: '#444444',
-    shadow: '#000000',
-  }
-};
+const ForYouStack = createNativeStackNavigator<ForYouStackParamList>();
+const BottomTab = createBottomTabNavigator<BottomTabParamList>();
 
 export default function App() {
   // Always use dark mode regardless of system settings
   const theme = Colors.dark;
   
-  const [videoUrl, setVideoUrl] = useState('');
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authMessage, setAuthMessage] = useState('');
+  const [authError, setAuthError] = useState('');
   const [validationMessage, setValidationMessage] = useState('');
   const [isValid, setIsValid] = useState<boolean | null>(null);
   const [thumbnails, setThumbnails] = useState<ThumbnailItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [isSearchResult, setIsSearchResult] = useState(false);
   const [savedVideos, setSavedVideos] = useState<ThumbnailItem[]>([]);
-  const [showSavedVideos, setShowSavedVideos] = useState(false);
-  const [isLibraryExpanded, setIsLibraryExpanded] = useState(true);
   const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
   const [currentlyPlayingItem, setCurrentlyPlayingItem] = useState<ThumbnailItem | null>(null);
   
@@ -110,6 +62,61 @@ export default function App() {
       stopSpinning();
     };
   }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const initAuth = async () => {
+      // Check if user already has a session
+      const { data: sessionData } = await supabase.auth.getSession();
+      
+      if (!isMounted) return;
+      
+      if (sessionData.session?.user) {
+        // User already has a session
+        setUser(sessionData.session.user);
+        setAuthMessage('Your collection is saved on this device');
+      } else {
+        // No session, create anonymous user automatically
+        setAuthLoading(true);
+        const { data: anonData, error } = await supabase.auth.signInAnonymously();
+        
+        if (!isMounted) return;
+        
+        if (error) {
+          setAuthError('Unable to initialize app. Please restart.');
+          console.error('Anonymous sign-in error:', error);
+        } else if (anonData.user) {
+          setUser(anonData.user);
+          setAuthMessage('Your collection is saved on this device');
+        }
+        setAuthLoading(false);
+      }
+    };
+
+    initAuth();
+
+    // Listen for auth state changes
+    const {
+      data: { subscription }
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (isMounted) {
+        setUser(session?.user ?? null);
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // Load saved videos when user is authenticated
+  useEffect(() => {
+    if (user) {
+      loadSavedVideosFromDatabase();
+    }
+  }, [user]);
 
   const extractVideoId = (url: string): string | null => {
     try {
@@ -207,7 +214,6 @@ export default function App() {
         ]);
         
         setValidationMessage('DJ set found! Click + to add to your collection.');
-        setIsSearchResult(false);
       } else {
         setValidationMessage('Could not find video thumbnail.');
       }
@@ -221,7 +227,6 @@ export default function App() {
   
   const searchVideos = async (query: string) => {
     setLoading(true);
-    setIsSearchResult(true);
     try {
       const response = await axios.get('https://www.googleapis.com/youtube/v3/search', {
         params: {
@@ -357,6 +362,94 @@ export default function App() {
     }
   };
 
+  // Database functions
+  const loadSavedVideosFromDatabase = async () => {
+    if (!user) return;
+    
+    try {
+      const { data, error } = await supabase
+        .from('saved_videos')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false });
+      
+      if (error) {
+        console.error('Error loading saved videos:', error);
+        setValidationMessage('Could not load your saved videos');
+        return;
+      }
+      
+      if (data) {
+        // Convert database format to ThumbnailItem format
+        const videos: ThumbnailItem[] = data.map(item => ({
+          id: item.video_id,
+          url: item.thumbnail_url,
+          title: item.title
+        }));
+        setSavedVideos(videos);
+      }
+    } catch (error) {
+      console.error('Error loading saved videos:', error);
+    }
+  };
+
+  const saveVideoToDatabase = async (video: ThumbnailItem) => {
+    if (!user) {
+      setValidationMessage('Please wait for app to initialize');
+      return false;
+    }
+    
+    try {
+      const { error } = await supabase
+        .from('saved_videos')
+        .insert({
+          user_id: user.id,
+          video_id: video.id,
+          title: video.title,
+          thumbnail_url: video.url
+        });
+      
+      if (error) {
+        // Check if it's a duplicate error
+        if (error.code === '23505') {
+          setValidationMessage(`ℹ️ "${video.title}" is already in your DJ collection`);
+          setIsValid(true);
+          return false;
+        }
+        console.error('Error saving video:', error);
+        setValidationMessage('Could not save video to collection');
+        return false;
+      }
+      
+      return true;
+    } catch (error) {
+      console.error('Error saving video:', error);
+      return false;
+    }
+  };
+
+  const deleteVideoFromDatabase = async (videoId: string) => {
+    if (!user) return false;
+    
+    try {
+      const { error } = await supabase
+        .from('saved_videos')
+        .delete()
+        .eq('user_id', user.id)
+        .eq('video_id', videoId);
+      
+      if (error) {
+        console.error('Error deleting video:', error);
+        return false;
+      }
+      
+      return true;
+    } catch (error) {
+      console.error('Error deleting video:', error);
+      return false;
+    }
+  };
+
   const toggleVideoDetails = (videoId: string, isInLibrary: boolean = false) => {
     if (isInLibrary) {
       const video = savedVideos.find(v => v.id === videoId);
@@ -411,43 +504,63 @@ export default function App() {
     }
   };
   
-  const saveVideoToLibrary = (video: ThumbnailItem) => {
-    // Check if video is already in saved videos
-    const isAlreadySaved = savedVideos.some(savedVideo => savedVideo.id === video.id);
+  const saveVideoToLibrary = async (video: ThumbnailItem) => {
+    // Save to database
+    const success = await saveVideoToDatabase(video);
     
-    if (!isAlreadySaved) {
+    if (success) {
+      // Add to local state immediately for better UX
       setSavedVideos(prevSavedVideos => [...prevSavedVideos, video]);
         setValidationMessage(`✅ Added "${video.title}" to your DJ collection`);
         setIsValid(true);
-      } else {
-        setValidationMessage(`ℹ️ "${video.title}" is already in your DJ collection`);
-        setIsValid(true);
+    }
+  };
+
+  const deleteVideoFromLibrary = async (videoId: string) => {
+    // Find the video for messaging before deleting
+    const video = savedVideos.find(v => v.id === videoId);
+
+    const success = await deleteVideoFromDatabase(videoId);
+
+    if (!success) {
+      setValidationMessage('Could not remove DJ set from your collection');
+      return;
+    }
+
+    // Remove from local state
+    setSavedVideos(prevSavedVideos => prevSavedVideos.filter(v => v.id !== videoId));
+
+    // If this video was playing, stop the player
+    if (playingVideoId === videoId) {
+      setPlayingVideoId(null);
+      setCurrentlyPlayingItem(null);
+      stopSpinning();
+    }
+
+    if (video) {
+      setValidationMessage(`🗑 Removed "${video.title}" from your DJ collection`);
     }
   };
   
-  const handleSubmit = () => {
-    if (validateYoutubeUrl(videoUrl)) {
+  const handleSubmit = (inputUrl: string) => {
+    if (validateYoutubeUrl(inputUrl)) {
       // Handle as YouTube URL
-      console.log('URL validated as YouTube URL:', videoUrl);
-      const videoId = extractVideoId(videoUrl);
+      console.log('URL validated as YouTube URL:', inputUrl);
+      const videoId = extractVideoId(inputUrl);
       console.log('Extracted video ID:', videoId);
       
       if (videoId) {
         setIsValid(true);
         fetchThumbnail(videoId);
-        // Clear the input field after successful submission
-        setVideoUrl('');
       } else {
         setIsValid(false);
         setValidationMessage('Could not extract video ID from URL. Please check format (e.g. https://www.youtube.com/watch?v=VIDEO_ID)');
       }
     } else {
       // Handle as search query
-      if (videoUrl.trim()) {
+      if (inputUrl.trim()) {
         setIsValid(true);
-        searchVideos(videoUrl.trim());
-        // Clear the input field after successful submission
-        setVideoUrl('');
+        searchVideos(inputUrl.trim());
       } else {
         setIsValid(false);
         setValidationMessage('Please enter a YouTube URL or search for a DJ set.');
@@ -455,281 +568,173 @@ export default function App() {
     }
   };
 
-  return (
-    <View style={{flex: 1, backgroundColor: theme.background}}>
-      <ScrollView 
-        contentContainerStyle={[
-          styles.scrollContainer, 
-          {backgroundColor: theme.background},
-          // Add bottom padding if player is active
-          playingVideoId ? {paddingBottom: 160} : {}
-        ]}
+  // ForYouStack Navigator Component (nested stack for Discover and MyDJCollection)
+  const ForYouStackNavigator = () => (
+    <ForYouStack.Navigator 
+      initialRouteName="MyDJCollection"
+      screenOptions={{ 
+        headerShown: false,
+        animation: 'none' // Disable transition animation - instant switch
+      }}
+    >
+      <ForYouStack.Screen 
+        name="MyDJCollection"
+        options={{ animation: 'none' }}
       >
-        <View style={[styles.container, {backgroundColor: theme.background, paddingTop: 50}]}>
-        
-        <Text style={[styles.title, {color: theme.text}]}>DJ Set Library</Text>
-        
-        <View style={[styles.tabContainer, {borderColor: theme.border}]}>
-          <TouchableOpacity 
-            style={[
-              styles.tab, 
-              {backgroundColor: theme.tabInactive},
-              !showSavedVideos && [styles.activeTab, {backgroundColor: theme.primary}]
-            ]}
-            onPress={() => setShowSavedVideos(false)}
-          >
-            <Text style={[
-              styles.tabText, 
-              {color: theme.tabInactiveText},
-              !showSavedVideos && [styles.activeTabText, {color: 'white'}]
-            ]}>Discover Sets</Text>
-          </TouchableOpacity>
-          <TouchableOpacity 
-            style={[
-              styles.tab, 
-              {backgroundColor: theme.tabInactive},
-              showSavedVideos && [styles.activeTab, {backgroundColor: theme.primary}]
-            ]}
-            onPress={() => setShowSavedVideos(true)}
-          >
-            <Text style={[
-              styles.tabText, 
-              {color: theme.tabInactiveText},
-              showSavedVideos && [styles.activeTabText, {color: 'white'}]
-            ]}>My DJ Collection ({savedVideos.length})</Text>
-          </TouchableOpacity>
-        </View>
-        
-        {!showSavedVideos && (
-          <>
-            <TextInput
-              style={[styles.input, {
-                backgroundColor: theme.input, 
-                borderColor: theme.border,
-                color: theme.text
-              }]}
-              placeholder="Enter YouTube URL or search for DJ sets..."
-              placeholderTextColor={theme.textLight}
-              value={videoUrl}
-              onChangeText={(text) => {
-                setVideoUrl(text);
-                setIsValid(null);
-                setValidationMessage('');
-              }}
-            />
-            <Button
-              title={validateYoutubeUrl(videoUrl) ? "Get DJ Set" : "Search DJ Sets"}
-              onPress={handleSubmit}
-              disabled={loading}
-              color={theme.primary}
-            />
-          </>
+        {(screenProps) => (
+          <MyDJCollectionScreen
+            navigation={screenProps.navigation}
+            theme={theme}
+            savedVideos={savedVideos}
+            savedVideosCount={savedVideos.length}
+            user={user}
+            authLoading={authLoading}
+            authMessage={authMessage}
+            authError={authError}
+            isPlayerActive={!!playingVideoId}
+            playingVideoId={playingVideoId}
+            toggleVideoPlayback={toggleVideoPlayback}
+            startSpinning={startSpinning}
+            stopSpinning={stopSpinning}
+            setPlayingVideoId={setPlayingVideoId}
+            setCurrentlyPlayingItem={setCurrentlyPlayingItem}
+            toggleVideoDetails={toggleVideoDetails}
+            deleteVideoFromLibrary={deleteVideoFromLibrary}
+          />
         )}
-      {isValid !== null && (
-        <Text style={isValid ? [styles.validMessage, {color: theme.success}] : [styles.errorMessage, {color: theme.error}]}>
-          {validationMessage}
-        </Text>
-      )}
-      {loading && <Text style={{color: theme.text}}>Loading thumbnail...</Text>}
-      
-      {!showSavedVideos && thumbnails.length > 0 && (
-        <View style={styles.thumbnailsContainer}>
-          {thumbnails.map((item, index) => (
-            <View 
-              key={`${item.id}-${index}`} 
-              style={[
-                styles.thumbnailContainer, 
-                {
-                  backgroundColor: theme.card,
-                  shadowColor: theme.shadow
-                }
-              ]}
-            >
-              <View style={styles.thumbnailWrapper}>
-                <Image 
-                  source={{ uri: item.url }} 
-                  style={styles.thumbnail} 
-                  resizeMode="contain"
-                />
-                <View style={styles.buttonContainer}>
-                  <TouchableOpacity 
-                    style={[styles.addButton, {backgroundColor: 'rgba(255, 255, 255, 0.7)'}]}
-                    onPress={() => saveVideoToLibrary(item)}
-                  >
-                    <Ionicons name="add-circle" size={32} color={theme.primary} />
-                  </TouchableOpacity>
-                  <TouchableOpacity 
-                    style={[styles.infoButton, {backgroundColor: 'rgba(255, 255, 255, 0.7)'}]}
-                    onPress={() => toggleVideoDetails(item.id)}
-                  >
-                    <Ionicons 
-                      name={item.isDetailsExpanded ? "chevron-up-circle" : "information-circle"} 
-                      size={32} 
-                      color={theme.accent} 
-                    />
-                  </TouchableOpacity>
-                </View>
-              </View>
-              <Text style={[styles.thumbnailTitle, {color: theme.text}]} numberOfLines={1}>
-                {item.title}
-              </Text>
-              {item.details && item.isDetailsExpanded && (
-                <View style={[
-                  styles.detailsContainer, 
-                  {
-                    backgroundColor: theme.detailsBackground,
-                    borderColor: theme.detailsBorder
-                  }
-                ]}>
-                  <View style={styles.statsRow}>
-                    <View style={styles.statItem}>
-                      <Ionicons name="eye-outline" size={16} color={theme.textSecondary} />
-                      <Text style={[styles.statText, {color: theme.textSecondary}]}>
-                        {parseInt(item.details.viewCount).toLocaleString()} views
-                      </Text>
-                    </View>
-                    <View style={styles.statItem}>
-                      <Ionicons name="thumbs-up-outline" size={16} color={theme.textSecondary} />
-                      <Text style={[styles.statText, {color: theme.textSecondary}]}>
-                        {parseInt(item.details.likeCount).toLocaleString()} likes
-                      </Text>
-                    </View>
-                  </View>
-                  <Text style={[styles.descriptionText, {color: theme.text}]} numberOfLines={5}>
-                    {item.details.description}
-                  </Text>
-                </View>
-              )}
-            </View>
-          ))}
-        </View>
-      )}
-      
-      {showSavedVideos && (
-        <>
-          {savedVideos.length > 0 ? (
-            savedVideos.map((item, index) => (
-              <View 
-                key={`saved-${item.id}-${index}`} 
-                style={[
-                  styles.thumbnailContainer, 
-                  {
-                    backgroundColor: theme.card,
-                    shadowColor: theme.shadow
-                  }
-                ]}
-              >
-                <View style={styles.youtubePlayerContainer}>
-                  <YoutubePlayer
-                    height={180}
-                    width={320}
-                    videoId={item.id}
-                    play={playingVideoId === item.id}
-                    onReady={() => {
-                      // Video is ready to play
-                    }}
-                    onChangeState={(state: string) => {
-                      if (state === 'playing') {
-                        if (playingVideoId !== item.id) {
-                          // If this video starts playing and it's not the current one, update the currently playing video
-                          toggleVideoPlayback(item.id);
-                        }
-                        // Always start spinning animation when playing (both initial play and unpause)
-                        startSpinning();
-                      } else if (state === 'paused' && playingVideoId === item.id) {
-                        // If this video is paused, stop the spinning animation
-                        stopSpinning();
-                      } else if (state === 'ended' && playingVideoId === item.id) {
-                        // If this video ends and it's the current one, stop playback
-                        setPlayingVideoId(null);
-                        setCurrentlyPlayingItem(null);
-                        stopSpinning();
-                      }
-                    }}
-                    webViewProps={{
-                      mediaPlaybackRequiresUserAction: false,
-                      allowsInlineMediaPlayback: true
-                    }}
-                    initialPlayerParams={{
-                      modestbranding: true,
-                      rel: 0,
-                      showinfo: 0
-                    }}
-                  />
-                  <View style={styles.videoControlsOverlay}>
-                    <TouchableOpacity 
-                      style={styles.infoButton}
-                      onPress={() => toggleVideoDetails(item.id, true)}
-                    >
-                      <Ionicons 
-                        name={item.isDetailsExpanded ? "chevron-up-circle" : "information-circle"} 
-                        size={28} 
-                        color={theme.accent} 
-                      />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-                <Text style={[styles.thumbnailTitle, {color: theme.text}]} numberOfLines={1}>
-                  {item.title}
-                </Text>
-                {item.details && item.isDetailsExpanded && (
-                  <View style={[
-                    styles.detailsContainer, 
-                    {
-                      backgroundColor: theme.detailsBackground,
-                      borderColor: theme.detailsBorder
-                    }
-                  ]}>
-                    <View style={styles.statsRow}>
-                      <View style={styles.statItem}>
-                        <Ionicons name="eye-outline" size={16} color={theme.textSecondary} />
-                        <Text style={[styles.statText, {color: theme.textSecondary}]}>
-                          {parseInt(item.details.viewCount).toLocaleString()} plays
-                        </Text>
-                      </View>
-                      <View style={styles.statItem}>
-                        <Ionicons name="thumbs-up-outline" size={16} color={theme.textSecondary} />
-                        <Text style={[styles.statText, {color: theme.textSecondary}]}>
-                          {parseInt(item.details.likeCount).toLocaleString()} likes
-                        </Text>
-                      </View>
-                    </View>
-                    <Text style={[styles.descriptionText, {color: theme.text}]} numberOfLines={5}>
-                      {item.details.description}
-                    </Text>
-                  </View>
-                )}
-              </View>
-            ))
-          ) : (
-            <Text style={[styles.emptyLibraryText, {color: theme.textSecondary}]}>
-              No DJ sets in your collection yet. Add sets by clicking the + button on search results.
-            </Text>
-          )}
-        </>
-      )}
-      <StatusBar style="light" />
-      </View>
-    </ScrollView>
+      </ForYouStack.Screen>
+      <ForYouStack.Screen 
+        name="Discover"
+        options={{ animation: 'none' }}
+      >
+        {(screenProps) => (
+          <DiscoverScreen
+            navigation={screenProps.navigation}
+            theme={theme}
+            savedVideosCount={savedVideos.length}
+            user={user}
+            authLoading={authLoading}
+            authMessage={authMessage}
+            authError={authError}
+            isPlayerActive={!!playingVideoId}
+            validateYoutubeUrl={validateYoutubeUrl}
+            handleSubmit={handleSubmit}
+            isValid={isValid}
+            setIsValid={setIsValid}
+            validationMessage={validationMessage}
+            setValidationMessage={setValidationMessage}
+            loading={loading}
+            thumbnails={thumbnails}
+            saveVideoToLibrary={saveVideoToLibrary}
+            toggleVideoDetails={toggleVideoDetails}
+          />
+        )}
+      </ForYouStack.Screen>
+    </ForYouStack.Navigator>
+  );
 
-    {/* Bottom player when a video is playing */}
+  const navigationTheme = {
+    ...NavigationDefaultTheme,
+    colors: {
+      ...NavigationDefaultTheme.colors,
+      background: 'transparent',
+      card: theme.background,
+      primary: theme.primary,
+      text: theme.text,
+      border: theme.border
+    }
+  };
+
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.background }}>
+      <NavigationContainer theme={navigationTheme}>
+        <BottomTab.Navigator
+          screenOptions={{
+            headerShown: false,
+            tabBarStyle: {
+                    backgroundColor: theme.card,
+              borderTopColor: theme.border,
+              borderTopWidth: 1.5,
+              height: 70,
+              paddingBottom: 12,
+              paddingTop: 12,
+              shadowColor: '#000',
+              shadowOffset: { width: 0, height: -4 },
+              shadowOpacity: 0.15,
+              shadowRadius: 12,
+              elevation: 15,
+            },
+            tabBarActiveTintColor: theme.primary,
+            tabBarInactiveTintColor: theme.tabInactiveText,
+            tabBarShowLabel: false, // Hide labels
+            tabBarIconStyle: {
+              marginBottom: 8, // Add margin under icons
+            },
+          }}
+        >
+          <BottomTab.Screen
+            name="ForYou"
+            component={ForYouStackNavigator}
+            options={{
+              tabBarIcon: ({ color, focused }) => (
+                <Ionicons 
+                  name={focused ? "person" : "person-outline"} 
+                  size={focused ? 32 : 28} 
+                  color={color} 
+                />
+              ),
+            }}
+          />
+          <BottomTab.Screen
+            name="Feed"
+            options={{
+              tabBarIcon: ({ color, focused }) => (
+                      <Ionicons 
+                  name={focused ? "globe" : "globe-outline"} 
+                  size={focused ? 32 : 28} 
+                  color={color} 
+                />
+              ),
+            }}
+          >
+            {(screenProps) => (
+              <FeedScreen
+                navigation={screenProps.navigation}
+                theme={theme}
+                user={user}
+                authLoading={authLoading}
+                authMessage={authMessage}
+                authError={authError}
+                isPlayerActive={!!playingVideoId}
+                saveVideoToLibrary={saveVideoToLibrary}
+                toggleVideoDetails={(videoId) => toggleVideoDetails(videoId, false)}
+              />
+            )}
+          </BottomTab.Screen>
+        </BottomTab.Navigator>
+      </NavigationContainer>
+
+      <StatusBar style="light" />
+
     {playingVideoId && currentlyPlayingItem && (
       <View style={styles.bottomPlayerContainer}>
         <View style={styles.playerContent}>
-          
-          {/* Video info and spinning disc */}
           <View style={styles.playerInfoContainer}>
-            <Animated.View style={[
+              <Animated.View
+                style={[
               styles.bottomCircularContainer,
               {
-                transform: [{
+                    transform: [
+                      {
                   rotate: spinValue.interpolate({
                     inputRange: [0, 1],
                     outputRange: ['0deg', '360deg']
                   })
-                }]
               }
-            ]}>
+                    ]
+                  }
+                ]}
+              >
               <Image 
                 source={{ uri: currentlyPlayingItem.url }} 
                 style={styles.bottomCircularThumbnail} 
@@ -750,6 +755,30 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  authSection: {
+    width: '100%',
+    padding: 16,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginBottom: 20,
+    alignItems: 'center',
+  },
+  authStatusText: {
+    fontSize: 14,
+    textAlign: 'center',
+  },
+  authButton: {
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  authButtonText: {
+    fontWeight: '600',
+    marginLeft: 6,
+  },
   scrollContainer: {
     flexGrow: 1,
     backgroundColor: '#fff',
@@ -762,20 +791,23 @@ const styles = StyleSheet.create({
   },
   bottomPlayerContainer: {
     position: 'absolute',
-    bottom: 0,
+    bottom: 70, // Position above bottom tab bar (70px height)
     left: 0,
     right: 0,
-    height: 150,
-    backgroundColor: '#1A1A1A',
-    borderTopWidth: 1,
-    borderTopColor: '#333',
-    paddingVertical: 10,
-    paddingHorizontal: 15,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -3 },
-    shadowOpacity: 0.3,
-    shadowRadius: 5,
-    elevation: 10,
+    height: 160,
+    backgroundColor: '#1A1A24',
+    borderTopWidth: 2,
+    borderTopColor: '#3F3F4F',
+    paddingVertical: 16,
+    paddingHorizontal: 20,
+    shadowColor: '#6366F1',
+    shadowOffset: { width: 0, height: -8 },
+    shadowOpacity: 0.4,
+    shadowRadius: 16,
+    elevation: 20,
+    zIndex: 1000,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
   },
   playerContent: {
     flex: 1,
@@ -797,27 +829,33 @@ const styles = StyleSheet.create({
     paddingLeft: 15,
   },
   bottomCircularContainer: {
-    width: 60,
-    height: 60,
+    width: 70,
+    height: 70,
     alignItems: 'center',
     justifyContent: 'center',
   },
   bottomCircularThumbnail: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    borderWidth: 2,
-    borderColor: '#4285F4',
+    width: 70,
+    height: 70,
+    borderRadius: 35,
+    borderWidth: 3,
+    borderColor: '#6366F1',
+    shadowColor: '#6366F1',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.5,
+    shadowRadius: 8,
+    elevation: 8,
   },
   playerTextContainer: {
     flex: 1,
-    marginLeft: 10,
+    marginLeft: 16,
   },
   nowPlayingText: {
     color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: 'bold',
-    marginBottom: 5,
+    fontSize: 16,
+    fontWeight: '800',
+    marginBottom: 6,
+    letterSpacing: 0.3,
   },
   nowPlayingStatusContainer: {
     flexDirection: 'row',
