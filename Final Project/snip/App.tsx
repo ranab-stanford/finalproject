@@ -17,8 +17,11 @@ import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabaseClient';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system';
+import * as ImageManipulator from 'expo-image-manipulator';
 
 const PHOTO_BUCKET = 'user-photos';
+const FACE_API_URL = 'https://detect-face-shape.p.rapidapi.com/api/predict';
+const FACE_API_HOST = 'detect-face-shape.p.rapidapi.com';
 
 function base64ToUint8Array(base64: string) {
   const binary = atob(base64);
@@ -28,6 +31,36 @@ function base64ToUint8Array(base64: string) {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+async function detectFaceShape(base64: string, faceApiKey: string) {
+  const res = await fetch(FACE_API_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-rapidapi-host': FACE_API_HOST,
+      'x-rapidapi-key': faceApiKey,
+    },
+    body: JSON.stringify({ image: base64 }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    return { error: `Face API error (${res.status}): ${text}` };
+  }
+
+  const json = await res.json();
+  if (json?.message) {
+    return { message: json.message };
+  }
+
+  const shapeResults: Array<{ shape: string; score: number }> = json?.results ?? [];
+  const shapeSummary = shapeResults
+    .slice(0, 3)
+    .map((r) => `${r.shape} (${r.score})`)
+    .join(', ');
+
+  return { shapeResults, shapeSummary };
 }
 
 WebBrowser.maybeCompleteAuthSession();
@@ -41,6 +74,18 @@ export default function App() {
   const [savedPath, setSavedPath] = useState<string | null>(null);
   const [gptAnswer, setGptAnswer] = useState<string | null>(null);
   const [gptBusy, setGptBusy] = useState(false);
+  const [faceSummary, setFaceSummary] = useState<string | null>(null);
+  const [faceResults, setFaceResults] = useState<Array<{ shape: string; score: number }>>([]);
+  const [hairstyles, setHairstyles] = useState<Array<{ name: string; description: string; details: string }>>([]);
+  const [generatingImage, setGeneratingImage] = useState<number | null>(null);
+  const [generatedImages, setGeneratedImages] = useState<Record<number, string>>({});
+  const [detectBusy, setDetectBusy] = useState(false);
+  const [gptBusyButton, setGptBusyButton] = useState(false);
+  const [imagesBusy, setImagesBusy] = useState(false);
+  const [signedPhotoUrl, setSignedPhotoUrl] = useState<string | null>(null);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [step1Done, setStep1Done] = useState(false);
+  const [step2Done, setStep2Done] = useState(false);
 
   useEffect(() => {
     const logEnv = () => {
@@ -80,6 +125,7 @@ export default function App() {
 
   const signInWithGoogle = async () => {
     console.log('[DEBUG] signInWithGoogle clicked');
+    setDetectBusy(true);
     setBusy(true);
     setError(null);
 
@@ -222,23 +268,33 @@ export default function App() {
     }
   };
 
-  const continueSaveAndAnalyze = async () => {
+  const handleDetectAndSave = async () => {
     if (!photoUri) {
       setError('No photo found. Please retake.');
       return;
     }
 
     const openAiKey = process.env.EXPO_PUBLIC_OPENAI_API_KEY;
+    const faceApiKey = process.env.EXPO_PUBLIC_FACE_API_KEY;
     if (!openAiKey) {
       setError('Missing OpenAI API key. Add EXPO_PUBLIC_OPENAI_API_KEY to .env.');
       return;
     }
+    if (!faceApiKey) {
+      setError('Missing Face API key. Add EXPO_PUBLIC_FACE_API_KEY to .env.');
+      return;
+    }
 
     setBusy(true);
-    setGptBusy(true);
     setError(null);
     setGptAnswer(null);
-    setSavedPath(null);
+    setFaceSummary(null);
+    setFaceResults([]);
+    setHairstyles([]);
+    setGeneratedImages({});
+    setStep1Done(false);
+    setStep2Done(false);
+    setSignedPhotoUrl(null);
 
     try {
       const { data: userData, error: userError } = await supabase.auth.getUser();
@@ -246,6 +302,7 @@ export default function App() {
         setError(userError?.message ?? 'No user found.');
         return;
       }
+      setCurrentUserId(userData.user.id);
 
       const base64 = await FileSystem.readAsStringAsync(photoUri, {
         encoding: FileSystem.EncodingType.Base64,
@@ -255,6 +312,58 @@ export default function App() {
         setError('Captured photo is empty. Please retake and try again.');
         return;
       }
+
+      // Step 1: Detect face shape (with retry via center crop if multiple faces)
+      console.log('[DEBUG] Face API detect start');
+      let detection = await detectFaceShape(base64, faceApiKey);
+
+      if (detection.message === 'More than one face detected') {
+        console.log('[DEBUG] Multiple faces detected; attempting center crop retry');
+      if (typeof ImageManipulator.manipulateAsync === 'function') {
+        const noop = await ImageManipulator.manipulateAsync(
+          photoUri,
+          [],
+          { compress: 0.9, format: ImageManipulator.SaveFormat.JPEG }
+        );
+        const w = noop.width ?? 0;
+        const h = noop.height ?? 0;
+        const side = Math.floor(Math.min(w, h) * 0.7);
+        const crop = {
+          originX: Math.max(0, Math.floor((w - side) / 2)),
+          originY: Math.max(0, Math.floor((h - side) / 2)),
+          width: side,
+          height: side,
+        };
+
+        const cropped = await ImageManipulator.manipulateAsync(
+          photoUri,
+          [{ crop }],
+          { compress: 0.9, format: ImageManipulator.SaveFormat.JPEG, base64: true }
+        );
+
+        const croppedBase64 = cropped.base64;
+        if (croppedBase64) {
+          detection = await detectFaceShape(croppedBase64, faceApiKey);
+        }
+      } else {
+        setError('Multiple faces detected. Please retake with a single face centered (auto-crop not available on this build).');
+        return;
+      }
+      }
+
+      if (detection.error) {
+        setError(detection.error);
+        return;
+      }
+      if (detection.message) {
+        setError(`Face API message: ${detection.message}`);
+        return;
+      }
+
+      const shapeResults: Array<{ shape: string; score: number }> = detection?.shapeResults ?? [];
+      const shapeSummary = detection?.shapeSummary ?? '';
+      setFaceSummary(shapeSummary);
+      setFaceResults(shapeResults);
 
       const filePath = `${userData.user.id}/${Date.now()}.jpg`;
       const { error: uploadError } = await supabase.storage
@@ -280,6 +389,40 @@ export default function App() {
         return;
       }
 
+      setSignedPhotoUrl(signedData.signedUrl);
+      setStep1Done(true);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Detect/save failed';
+      setError(message);
+      console.log('[DEBUG] handleDetectAndSave error', err);
+    } finally {
+      setBusy(false);
+      setDetectBusy(false);
+    }
+  };
+
+  const handleGptHairstyles = async () => {
+    if (!photoUri) {
+      setError('No photo found. Please retake.');
+      return;
+    }
+    if (!signedPhotoUrl) {
+      setError('Run face detection/upload first.');
+      return;
+    }
+    const openAiKey = process.env.EXPO_PUBLIC_OPENAI_API_KEY;
+    if (!openAiKey) {
+      setError('Missing OpenAI API key. Add EXPO_PUBLIC_OPENAI_API_KEY to .env.');
+      return;
+    }
+    setGptBusy(true);
+    setGptBusyButton(true);
+    setError(null);
+    setHairstyles([]);
+    setGeneratedImages({});
+    setStep2Done(false);
+
+    try {
       const body = {
         model: 'gpt-4o',
         messages: [
@@ -290,14 +433,17 @@ export default function App() {
                 type: 'text',
                 text:
                   'Imagine I am designing a character and this image is a reference for their face shape and proportions. ' +
-                  'Based only on the geometric features (jawline, cheekbones, forehead, hairline) suggest hairstyles that ' +
-                  'would visually balance or enhance these shapes. Avoid any assumptions about identity. Offer a list of ' +
-                  'hairstyles with short explanations.',
+                  `Detected face shapes and scores: ${faceSummary || 'unknown'}. ` +
+                  'Based only on the geometric features (jawline, cheekbones, forehead, hairline) suggest the top 3 hairstyles that ' +
+                  'would visually balance or enhance these shapes. Avoid any assumptions about identity. ' +
+                  'Return your response as JSON with this exact structure: ' +
+                  '{ "hairstyles": [{ "name": "hairstyle name", "description": "detailed instructions for a barber on how to cut and style this haircut", "details": "additional styling tips, maintenance notes, and comments about this haircut" }] }',
               },
-              { type: 'image_url', image_url: { url: signedData.signedUrl } },
+              { type: 'image_url', image_url: { url: signedPhotoUrl } },
             ],
           },
         ],
+        response_format: { type: 'json_object' },
       };
 
       const response = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -317,16 +463,158 @@ export default function App() {
 
       const data = await response.json();
       const content = data?.choices?.[0]?.message?.content;
-      setGptAnswer(typeof content === 'string' ? content : JSON.stringify(content));
+      
+      try {
+        const parsed = JSON.parse(content);
+        const hairstylesData = parsed?.hairstyles || [];
+        setHairstyles(hairstylesData);
+        const formatted = hairstylesData.map((h: any, i: number) => 
+          `${i + 1}. ${h.name}\n\n` +
+          `   Cut Instructions:\n   ${h.description}\n\n` +
+          `   Additional Details:\n   ${h.details}`
+        ).join('\n\n---\n\n');
+        setGptAnswer(formatted || content);
+        setStep2Done(true);
+      } catch {
+        setGptAnswer(typeof content === 'string' ? content : JSON.stringify(content));
+      }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Save/send failed';
+      const message = err instanceof Error ? err.message : 'GPT failed';
       setError(message);
-      console.log('[DEBUG] continueSaveAndAnalyze error', err);
+      console.log('[DEBUG] handleGptHairstyles error', err);
     } finally {
-      setBusy(false);
       setGptBusy(false);
+      setGptBusyButton(false);
     }
   };
+
+  const handleGenerateImages = async () => {
+    if (!step2Done || !hairstyles.length) {
+      setError('Run GPT to get hairstyles first.');
+      return;
+    }
+    if (!currentUserId) {
+      setError('No user found. Please re-login.');
+      return;
+    }
+    setError(null);
+    setGeneratedImages({});
+    setGptBusy(true);
+    setImagesBusy(true);
+    try {
+      for (let i = 0; i < hairstyles.length; i++) {
+        await generateHairstyleImage(i, currentUserId);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Image generation failed';
+      setError(message);
+    } finally {
+      setGptBusy(false);
+      setImagesBusy(false);
+    }
+  };
+
+  const generateHairstyleImage = async (index: number, userId?: string) => {
+    const googleApiKey = process.env.EXPO_PUBLIC_GOOGLE_API_KEY;
+    if (!googleApiKey) {
+      setError('Missing Google API key. Add EXPO_PUBLIC_GOOGLE_API_KEY to .env.');
+      return;
+    }
+    if (!photoUri) {
+      setError('No photo available. Please retake and run analysis first.');
+      return;
+    }
+
+    const hairstyle = hairstyles[index];
+    if (!hairstyle) return;
+
+    const uid = userId ?? currentUserId;
+    if (!uid) {
+      setError('No user found. Please re-login.');
+      return;
+    }
+
+    setGeneratingImage(index);
+
+    try {
+      // Read the original captured photo as base64 so we keep user features intact
+      const base64 = await FileSystem.readAsStringAsync(photoUri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+
+      const prompt = `Edit this photo to show the person with the "${hairstyle.name}" hairstyle. Keep their face, skin tone, and features exactly the same. Only change the hair to match the ${hairstyle.name} style: ${hairstyle.description}`;
+
+      // Google Nano Banana (Gemini 2.5 Flash Image) - supports image editing
+      const body = {
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              {
+                inlineData: {
+                  mimeType: 'image/jpeg',
+                  data: base64,
+                },
+              },
+            ],
+          },
+        ],
+      };
+
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${googleApiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }
+      );
+
+      if (!response.ok) {
+        const text = await response.text();
+        console.log(`[DEBUG] Image generation error for hairstyle ${index}:`, text);
+        return;
+      }
+
+      const data = await response.json();
+      const parts = data?.candidates?.[0]?.content?.parts ?? [];
+      const inline = parts.find((p: any) => p.inlineData?.data);
+
+      if (inline?.inlineData?.data) {
+        // Convert base64 to bytes for Supabase upload
+        const imageBase64 = inline.inlineData.data;
+        const imageBytes = base64ToUint8Array(imageBase64);
+        
+        // Upload to Supabase
+        const filePath = `${uid}/hairstyles/${Date.now()}_${index}.png`;
+        const { error: uploadError } = await supabase.storage
+          .from(PHOTO_BUCKET)
+          .upload(filePath, imageBytes.buffer, {
+            contentType: 'image/png',
+            upsert: true,
+          });
+
+        if (uploadError) {
+          console.log(`[DEBUG] Upload error for hairstyle ${index}:`, uploadError);
+          return;
+        }
+
+        // Create signed URL for display
+        const { data: signedData } = await supabase.storage
+          .from(PHOTO_BUCKET)
+          .createSignedUrl(filePath, 60 * 60 * 24); // 24 hour URL
+
+        if (signedData?.signedUrl) {
+          setGeneratedImages((prev) => ({ ...prev, [index]: signedData.signedUrl }));
+        }
+      }
+    } catch (err) {
+      console.log('[DEBUG] generateHairstyleImage error', err);
+    } finally {
+      setGeneratingImage(null);
+    }
+  };
+
 
   if (initializing) {
     console.log('[DEBUG] Rendering Loading screen');
@@ -391,6 +679,14 @@ export default function App() {
                 setPhotoUri(null);
                 setSavedPath(null);
                 setGptAnswer(null);
+                setFaceSummary(null);
+                setFaceResults([]);
+                setHairstyles([]);
+                setGeneratedImages({});
+                setSignedPhotoUrl(null);
+                setCurrentUserId(null);
+                setStep1Done(false);
+                setStep2Done(false);
               }}
               style={[styles.button, styles.secondaryButton]}
               disabled={busy || gptBusy}
@@ -398,24 +694,77 @@ export default function App() {
               <Text style={[styles.buttonText, styles.secondaryButtonText]}>Retake</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              onPress={continueSaveAndAnalyze}
+              onPress={handleDetectAndSave}
               style={styles.button}
-              disabled={busy || gptBusy}
+              disabled={busy || gptBusy || detectBusy}
             >
-              {busy || gptBusy ? (
+              {detectBusy ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>1) Detect & Upload</Text>}
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={handleGptHairstyles}
+              style={styles.button}
+              disabled={busy || gptBusyButton || !step1Done}
+            >
+              {gptBusyButton ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>2) Get GPT Hairstyles</Text>}
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={handleGenerateImages}
+              style={styles.button}
+              disabled={busy || imagesBusy || !step2Done || generatingImage !== null}
+            >
+              {generatingImage !== null || imagesBusy ? (
                 <ActivityIndicator color="#fff" />
               ) : (
-                <Text style={styles.buttonText}>Continue</Text>
+                <Text style={styles.buttonText}>3) Generate Images</Text>
               )}
             </TouchableOpacity>
             <TouchableOpacity onPress={signOut} style={styles.button} disabled={busy || gptBusy}>
               <Text style={styles.buttonText}>Sign out</Text>
             </TouchableOpacity>
           </View>
+          {faceSummary ? (
+            <Text style={styles.successText}>Face shapes: {faceSummary}</Text>
+          ) : null}
+          {faceResults?.length ? (
+            <View style={{ width: '100%' }}>
+              {faceResults.slice(0, 6).map((r, idx) => (
+                <Text key={`${r.shape}-${idx}`} style={styles.gptText}>
+                  {r.shape}: {r.score}
+                </Text>
+              ))}
+            </View>
+          ) : null}
           {savedPath ? (
             <Text style={styles.successText}>Saved to {savedPath}</Text>
           ) : null}
-          {gptAnswer ? <Text style={styles.gptText}>{gptAnswer}</Text> : null}
+          {hairstyles.length > 0 ? (
+            <View style={{ width: '100%', gap: 16, marginTop: 16 }}>
+              <Text style={styles.title}>Recommended Hairstyles</Text>
+              {hairstyles.map((h, idx) => (
+                <View key={idx} style={styles.hairstyleCard}>
+                  <Text style={styles.hairstyleName}>{idx + 1}. {h.name}</Text>
+                  {generatedImages[idx] ? (
+                    <Image
+                      source={{ uri: generatedImages[idx] }}
+                      style={styles.generatedPreview}
+                      resizeMode="cover"
+                    />
+                  ) : generatingImage === idx ? (
+                    <View style={{ padding: 20, alignItems: 'center' }}>
+                      <ActivityIndicator color="#4f46e5" size="large" />
+                      <Text style={styles.gptText}>Generating image...</Text>
+                    </View>
+                  ) : null}
+                  <Text style={styles.hairstyleLabel}>Cut Instructions:</Text>
+                  <Text style={styles.hairstyleText}>{h.description}</Text>
+                  <Text style={styles.hairstyleLabel}>Additional Details:</Text>
+                  <Text style={styles.hairstyleText}>{h.details}</Text>
+                </View>
+              ))}
+            </View>
+          ) : gptAnswer ? (
+            <Text style={styles.gptText}>{gptAnswer}</Text>
+          ) : null}
           {error ? <Text style={styles.errorText}>{error}</Text> : null}
         </View>
       );
@@ -530,6 +879,38 @@ const styles = StyleSheet.create({
     width: '100%',
     aspectRatio: 3 / 4,
     borderRadius: 12,
+    backgroundColor: '#e5e7eb',
+  },
+  hairstyleCard: {
+    backgroundColor: '#f9fafb',
+    borderRadius: 12,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+  },
+  hairstyleName: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#111827',
+    marginBottom: 8,
+  },
+  hairstyleLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#374151',
+    marginTop: 8,
+    marginBottom: 4,
+  },
+  hairstyleText: {
+    fontSize: 14,
+    color: '#6b7280',
+    lineHeight: 20,
+  },
+  generatedPreview: {
+    width: '100%',
+    aspectRatio: 1,
+    borderRadius: 12,
+    marginTop: 12,
     backgroundColor: '#e5e7eb',
   },
 });
